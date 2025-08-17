@@ -22,6 +22,7 @@ Provides integration with Polygon.io for market data.
 from nautilus_trader.adapters.polygon.config import PolygonDataClientConfig
 from nautilus_trader.adapters.polygon.data import PolygonLiveDataClient
 from nautilus_trader.adapters.polygon.factories import PolygonLiveDataClientFactory
+from nautilus_trader.adapters.polygon.loaders import PolygonDataLoader
 from nautilus_trader.adapters.polygon.providers import PolygonInstrumentProvider
 
 # Polygon adapter identifier
@@ -32,5 +33,6 @@ __all__ = [
     "PolygonDataClientConfig", 
     "PolygonLiveDataClient",
     "PolygonLiveDataClientFactory",
+    "PolygonDataLoader",
     "PolygonInstrumentProvider",
 ]
