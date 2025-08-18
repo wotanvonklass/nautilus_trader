@@ -28,22 +28,21 @@ use crate::{
 #[pymethods]
 impl MovingAverageConvergenceDivergence {
     #[new]
-    #[pyo3(signature = (fast_period, slow_period, signal_period=9, ma_type=None, price_type=None))]
+    #[pyo3(signature = (fast_period, slow_period, ma_type=None, price_type=None))]
     #[must_use]
     pub fn py_new(
         fast_period: usize,
         slow_period: usize,
-        signal_period: usize,
         ma_type: Option<MovingAverageType>,
         price_type: Option<PriceType>,
     ) -> Self {
-        Self::new(fast_period, slow_period, signal_period, ma_type, price_type)
+        Self::new(fast_period, slow_period, ma_type, price_type)
     }
 
     fn __repr__(&self) -> String {
         format!(
-            "MovingAverageConvergenceDivergence({},{},{},{:?})",
-            self.fast_period, self.slow_period, self.signal_period, self.price_type
+            "MovingAverageConvergenceDivergence({},{},{:?})",
+            self.fast_period, self.slow_period, self.price_type
         )
     }
 
@@ -63,12 +62,6 @@ impl MovingAverageConvergenceDivergence {
     #[pyo3(name = "slow_period")]
     const fn py_slow_period(&self) -> usize {
         self.slow_period
-    }
-
-    #[getter]
-    #[pyo3(name = "signal_period")]
-    const fn py_signal_period(&self) -> usize {
-        self.signal_period
     }
 
     #[getter]
@@ -130,25 +123,5 @@ impl MovingAverageConvergenceDivergence {
     #[pyo3(name = "update_raw")]
     fn py_update_raw(&mut self, close: f64) {
         self.update_raw(close);
-    }
-
-    #[pyo3(name = "is_bullish_crossover")]
-    fn py_is_bullish_crossover(&self) -> bool {
-        self.is_bullish_crossover()
-    }
-
-    #[pyo3(name = "is_bearish_crossover")]
-    fn py_is_bearish_crossover(&self) -> bool {
-        self.is_bearish_crossover()
-    }
-
-    #[pyo3(name = "trend_direction")]
-    fn py_trend_direction(&self) -> i8 {
-        self.trend_direction()
-    }
-
-    #[pyo3(name = "is_mature")]
-    fn py_is_mature(&self) -> bool {
-        self.is_mature()
     }
 }

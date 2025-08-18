@@ -241,8 +241,7 @@ pub fn macd_10() -> MovingAverageConvergenceDivergence {
     MovingAverageConvergenceDivergence::new(
         10,
         8,
-        9,
-        Some(MovingAverageType::Exponential),
+        Some(MovingAverageType::Simple),
         Some(PriceType::Bid),
     )
 }

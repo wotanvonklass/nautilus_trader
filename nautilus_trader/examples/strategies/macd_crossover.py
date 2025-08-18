@@ -21,7 +21,7 @@ from nautilus_trader.config import StrategyConfig
 from nautilus_trader.core.correctness import PyCondition
 from nautilus_trader.core.data import Data
 from nautilus_trader.core.message import Event
-from nautilus_trader.indicators.macd import MovingAverageConvergenceDivergence
+from nautilus_trader.indicators.custom.macd_crossover import CustomMACDCrossover
 from nautilus_trader.model.book import OrderBook
 from nautilus_trader.model.data import Bar
 from nautilus_trader.model.data import BarType
@@ -125,8 +125,8 @@ class MACDCrossover(Strategy):
 
         self.instrument: Instrument = None
 
-        # Create the MACD indicator for the strategy
-        self.macd = MovingAverageConvergenceDivergence(
+        # Create the custom MACD crossover indicator for the strategy
+        self.macd = CustomMACDCrossover(
             config.fast_ema_period,
             config.slow_ema_period,
             config.signal_period,
@@ -142,8 +142,8 @@ class MACDCrossover(Strategy):
             self.stop()
             return
 
-        # Register the MACD indicator for updating
-        self.register_indicator_for_bars(self.config.bar_type, self.macd)
+        # Subscribe to bars for manual indicator updating (custom indicators don't auto-register)
+        # We'll update the custom MACD manually in on_bar()
 
         # Get historical data
         if self.config.request_bars:
@@ -247,13 +247,16 @@ class MACDCrossover(Strategy):
         """
         self.log.info(repr(bar), LogColor.CYAN)
 
-        # Check if indicators ready
-        if not self.indicators_initialized():
+        # Update the custom MACD indicator with new bar data
+        self.macd.handle_bar(bar)
+        
+        # Check if MACD is ready
+        if not self.macd.initialized:
             self.log.info(
-                f"Waiting for MACD to warm up [{self.cache.bar_count(self.config.bar_type)}]",
+                f"Waiting for MACD to warm up [Count: {self.macd.count}]",
                 color=LogColor.BLUE,
             )
-            return  # Wait for indicators to warm up...
+            return  # Wait for MACD to warm up...
 
         if bar.is_single_price():
             self._log.warning("Bar OHLC is single price; implies no market information")
@@ -261,7 +264,7 @@ class MACDCrossover(Strategy):
 
         # Log MACD state for debugging
         self.log.info(
-            f"MACD Line: {self.macd.value:.6f}, Signal: {self.macd.signal:.6f}, "
+            f"MACD Line: {self.macd.macd_line:.6f}, Signal: {self.macd.signal_line:.6f}, "
             f"Histogram: {self.macd.histogram:.6f}",
             LogColor.YELLOW,
         )
