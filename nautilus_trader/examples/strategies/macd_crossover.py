@@ -245,7 +245,22 @@ class MACDCrossover(Strategy):
             The bar received.
 
         """
-        self.log.info(repr(bar), LogColor.CYAN)
+        # Calculate bar latency (time from bar creation to strategy processing)
+        bar_event_time_ns = bar.ts_event  # When bar data occurred
+        bar_init_time_ns = bar.ts_init    # When bar object was created
+        current_time_ns = self._clock.timestamp_ns()
+        
+        # Latency analysis
+        processing_latency_ms = (current_time_ns - bar_init_time_ns) / 1_000_000
+        data_age_ms = (current_time_ns - bar_event_time_ns) / 1_000_000
+        
+        self.log.info(
+            f"📊 Bar received: {bar.close} | "
+            f"Event→Init: {(bar_init_time_ns - bar_event_time_ns) / 1_000_000:.1f}ms | "
+            f"Processing latency: {processing_latency_ms:.1f}ms | "
+            f"Total age: {data_age_ms:.1f}ms",
+            LogColor.CYAN
+        )
 
         # Update the custom MACD indicator with new bar data
         self.macd.handle_bar(bar)
