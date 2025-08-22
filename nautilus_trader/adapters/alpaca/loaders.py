@@ -95,6 +95,49 @@ class AlpacaSyncDataLoader:
         except Exception as e:
             print(f"⚠️ Cache write error for {cache_path.name}: {e}")
     
+    def load_trades_raw(
+        self,
+        symbol: str,
+        start: datetime,
+        end: datetime,
+    ) -> Optional[List]:
+        """
+        Load raw trades with caching support.
+        
+        Parameters
+        ----------
+        symbol : str
+            The symbol to load trades for.
+        start : datetime
+            The start datetime for the data.
+        end : datetime
+            The end datetime for the data.
+            
+        Returns
+        -------
+        Optional[List]
+            The raw trades as dictionaries, or None if API error.
+        """
+        # Try to get cached trades first
+        trades_cache_key = self._get_cache_key(symbol, start, end, "trades")
+        trades = self._load_from_cache(trades_cache_key)
+        
+        if trades is None:
+            # No cached trades, fetch from API
+            trades = self._get_trades_raw(symbol, start, end)
+            
+            # Cache the trades if we got valid data (not None)
+            if trades is not None:
+                self._save_to_cache(trades_cache_key, trades)
+                if trades:
+                    print(f"💾 Cached {len(trades)} trades for {symbol}")
+                else:
+                    print(f"💾 Cached empty trades result for {symbol}")
+        else:
+            print(f"📁 Using cached trades for {symbol}: {len(trades)} trades")
+        
+        return trades
+    
     def load_trades(
         self,
         instrument_id: InstrumentId,
@@ -190,8 +233,8 @@ class AlpacaSyncDataLoader:
         import pandas as pd
         from collections import defaultdict
         
-        # Get raw trades first
-        trades = self._get_trades_raw(symbol, start, end)
+        # Use the new method that handles trade caching
+        trades = self.load_trades_raw(symbol, start, end)
         
         # Check if API call failed (returns None on error)
         if trades is None:
