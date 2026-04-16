@@ -4,6 +4,7 @@ Alpaca execution client for NautilusTrader.
 
 import asyncio
 import os
+import re
 from typing import Optional, Dict
 from decimal import Decimal
 import json
@@ -108,20 +109,56 @@ class AlpacaExecClient(LiveExecutionClient):
             raise ValueError("Alpaca API credentials not configured")
         
         # Set URLs based on paper trading flag
-        if config.paper_trading:
+        # Gateway override: if ALPACA_REST_API_URL is set, route REST through gateway
+        gateway_url = os.getenv("ALPACA_REST_API_URL")
+        if gateway_url:
+            self._rest_url = gateway_url.rstrip("/")
+            self._log.info(f"Using gateway REST URL: {self._rest_url}")
+        elif config.paper_trading:
             self._rest_url = "https://paper-api.alpaca.markets"
-            self._ws_url = "wss://paper-api.alpaca.markets/stream/v2/test"
         else:
             self._rest_url = "https://api.alpaca.markets"
+
+        if config.paper_trading:
+            self._ws_url = "wss://paper-api.alpaca.markets/stream/v2/test"
+        else:
             self._ws_url = "wss://api.alpaca.markets/stream/v2/live"
-        
-        self._headers = {
-            "APCA-API-KEY-ID": self._api_key,
-            "APCA-API-SECRET-KEY": self._secret_key,
-        }
+
+        # If using gateway, skip Alpaca auth headers (gateway handles auth)
+        if gateway_url:
+            self._headers = {}
+        else:
+            self._headers = {
+                "APCA-API-KEY-ID": self._api_key,
+                "APCA-API-SECRET-KEY": self._secret_key,
+            }
         
         self._log.info(f"Initialized AlpacaExecClient - Paper: {config.paper_trading}")
-    
+
+    # --- Virtual account extraction for gateway routing ---
+
+    _VA_COID_RE = re.compile(r'^([A-Z0-9]+)-(?:r\d+-)?O-')
+
+    def _extract_virtual_account(self, order=None, client_order_id=None) -> Optional[str]:
+        """
+        Extract virtual account from order tags or client_order_id.
+
+        Checks order tags first (``va:ACCOUNT`` format), then falls back to
+        parsing the client_order_id prefix (e.g. ``MV2A-O-...`` or
+        ``MV2A-r3-O-...``).
+        """
+        # Try order tags first
+        if order is not None:
+            for tag in (order.tags or []):
+                tag_str = str(tag)
+                if tag_str.startswith("va:"):
+                    return tag_str[3:]
+
+        # Fall back to client_order_id parsing
+        coid = str(client_order_id) if client_order_id else ""
+        m = self._VA_COID_RE.match(coid)
+        return m.group(1) if m else None
+
     async def _connect(self) -> None:
         """Connect to Alpaca execution services."""
         try:
@@ -247,14 +284,18 @@ class AlpacaExecClient(LiveExecutionClient):
             self._handle_order_accepted(order, venue_order_id)
         elif event == "rejected":
             self._handle_order_rejected(order, order_data.get("reject_reason", "Unknown"))
+            self._pending_orders.pop(client_order_id, None)
         elif event == "fill":
             self._handle_order_filled(order, order_data)
+            self._pending_orders.pop(client_order_id, None)
         elif event == "partial_fill":
             self._handle_order_partially_filled(order, order_data)
         elif event == "canceled":
             self._handle_order_canceled(order)
+            self._pending_orders.pop(client_order_id, None)
         elif event == "expired":
             self._handle_order_expired(order)
+            self._pending_orders.pop(client_order_id, None)
     
     def _submit_order(self, command: SubmitOrder) -> None:
         """Submit an order to Alpaca."""
@@ -287,10 +328,17 @@ class AlpacaExecClient(LiveExecutionClient):
             elif order.order_type == OrderType.STOP_MARKET:
                 order_data["stop_price"] = str(order.trigger_price)
             
+            # Forward virtual account as HTTP header for gateway routing
+            extra_headers = {}
+            va = self._extract_virtual_account(order=order, client_order_id=order.client_order_id)
+            if va:
+                extra_headers["X-Virtual-Account"] = va
+
             # Submit order
             async with self._session.post(
                 f"{self._rest_url}/v2/orders",
-                json=order_data
+                json=order_data,
+                headers=extra_headers if extra_headers else None,
             ) as response:
                 if response.status in (200, 201):
                     result = await response.json()
@@ -332,7 +380,7 @@ class AlpacaExecClient(LiveExecutionClient):
                     
         except Exception as e:
             self._log.error(f"Error submitting order: {e}")
-            
+
             # Generate rejected event
             self.generate_order_rejected(
                 strategy_id=order.strategy_id,
@@ -341,8 +389,7 @@ class AlpacaExecClient(LiveExecutionClient):
                 reason=str(e),
                 ts_event=self._clock.timestamp_ns(),
             )
-        finally:
-            # Remove from pending
+            # Remove from pending on rejection only — keep for modify lookups
             self._pending_orders.pop(order.client_order_id, None)
     
     def _cancel_order(self, command: CancelOrder) -> None:
@@ -363,9 +410,19 @@ class AlpacaExecClient(LiveExecutionClient):
                 self._log.warning(f"Cannot cancel - venue order ID not found for {command.client_order_id}")
                 return
             
+            # Forward virtual account header for gateway routing
+            extra_headers = {}
+            original_order = self._pending_orders.get(command.client_order_id)
+            va = self._extract_virtual_account(
+                order=original_order, client_order_id=command.client_order_id,
+            )
+            if va:
+                extra_headers["X-Virtual-Account"] = va
+
             # Send cancel request
             async with self._session.delete(
-                f"{self._rest_url}/v2/orders/{venue_order_id}"
+                f"{self._rest_url}/v2/orders/{venue_order_id}",
+                headers=extra_headers if extra_headers else None,
             ) as response:
                 if response.status in (200, 204):
                     self._log.info(f"Order cancel request sent: {command.client_order_id}")
@@ -402,10 +459,20 @@ class AlpacaExecClient(LiveExecutionClient):
             if command.price:
                 modify_data["limit_price"] = str(command.price)
             
+            # Forward virtual account header for gateway routing
+            extra_headers = {}
+            original_order = self._pending_orders.get(command.client_order_id)
+            va = self._extract_virtual_account(
+                order=original_order, client_order_id=command.client_order_id,
+            )
+            if va:
+                extra_headers["X-Virtual-Account"] = va
+
             # Send modification request
             async with self._session.patch(
                 f"{self._rest_url}/v2/orders/{venue_order_id}",
-                json=modify_data
+                json=modify_data,
+                headers=extra_headers if extra_headers else None,
             ) as response:
                 if response.status == 200:
                     self._log.info(f"Order modification sent: {command.client_order_id}")

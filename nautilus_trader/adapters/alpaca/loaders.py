@@ -205,6 +205,7 @@ class AlpacaSyncDataLoader:
         start: datetime,
         end: datetime,
         bar_seconds: int = 5,
+        bar_milliseconds: Optional[int] = None,
     ) -> List:
         """
         Load trades and aggregate them into bars with caching.
@@ -218,15 +219,29 @@ class AlpacaSyncDataLoader:
         end : datetime  
             The end datetime for the data.
         bar_seconds : int
-            Bar aggregation period in seconds.
+            Bar aggregation period in seconds (ignored if bar_milliseconds is provided).
+        bar_milliseconds : Optional[int]
+            Bar aggregation period in milliseconds (overrides bar_seconds if provided).
             
         Returns
         -------
         List
             The aggregated bars as dictionaries.
         """
+        # Determine aggregation period
+        if bar_milliseconds is not None:
+            # Use milliseconds if provided
+            aggregation_ms = bar_milliseconds
+            aggregation_str = f"bars_{bar_milliseconds}ms"
+            freq_str = f'{bar_milliseconds}ms'
+        else:
+            # Use seconds (default)
+            aggregation_ms = bar_seconds * 1000
+            aggregation_str = f"bars_{bar_seconds}s"
+            freq_str = f'{bar_seconds}s'
+        
         # Try loading bars from cache first
-        cache_key = self._get_cache_key(symbol, start, end, f"bars_{bar_seconds}s")
+        cache_key = self._get_cache_key(symbol, start, end, aggregation_str)
         cached_bars = self._load_from_cache(cache_key)
         if cached_bars is not None:
             return cached_bars
@@ -272,8 +287,8 @@ class AlpacaSyncDataLoader:
         
         print(f"🕐 Trade time range: {df['timestamp'].min()} to {df['timestamp'].max()}")
         
-        # Create time buckets - round down to nearest bar_seconds interval
-        df['bar_time'] = df['timestamp'].dt.floor(f'{bar_seconds}s')
+        # Create time buckets - round down to nearest interval (supports both seconds and milliseconds)
+        df['bar_time'] = df['timestamp'].dt.floor(freq_str)
         
         # Group by bar_time and aggregate OHLC
         bars_df = df.groupby('bar_time').agg({
@@ -301,7 +316,7 @@ class AlpacaSyncDataLoader:
                 'volume': int(row['volume'])
             })
         
-        print(f"✅ Created {len(result)} bars from trades")
+        print(f"✅ Created {len(result)} {freq_str} bars from trades")
         
         # Save bars to cache
         self._save_to_cache(cache_key, result)

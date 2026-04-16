@@ -29,7 +29,6 @@ from nautilus_trader.model.enums import BarAggregation, PriceType, AggressorSide
 from nautilus_trader.model.identifiers import ClientId, InstrumentId, TradeId, Venue
 from nautilus_trader.model.instruments import Instrument
 from nautilus_trader.model.objects import Price, Quantity
-from nautilus_trader.test_kit.providers import TestInstrumentProvider
 
 
 class AlpacaDataClient(LiveMarketDataClient):
@@ -170,14 +169,7 @@ class AlpacaDataClient(LiveMarketDataClient):
         
         # Create TradeTick
         instrument_id = InstrumentId(symbol=symbol, venue=self.venue)
-        
-        # Get instrument from cache or create test instrument
-        instrument = self._cache.instrument(instrument_id)
-        if not instrument:
-            # Create a test equity instrument for now
-            instrument = TestInstrumentProvider.equity(symbol=symbol, venue="ALPACA")
-            self._cache.add_instrument(instrument)
-        
+
         trade_tick = TradeTick(
             instrument_id=instrument_id,
             price=Price.from_str(str(msg["p"])),
@@ -200,13 +192,7 @@ class AlpacaDataClient(LiveMarketDataClient):
         """Process quote message."""
         symbol = msg["S"]
         instrument_id = InstrumentId(symbol=symbol, venue=self.venue)
-        
-        # Get instrument from cache or create test instrument
-        instrument = self._cache.instrument(instrument_id)
-        if not instrument:
-            instrument = TestInstrumentProvider.equity(symbol=symbol, venue="ALPACA")
-            self._cache.add_instrument(instrument)
-        
+
         quote_tick = QuoteTick(
             instrument_id=instrument_id,
             bid_price=Price.from_str(str(msg["bp"])),
@@ -264,7 +250,12 @@ class AlpacaDataClient(LiveMarketDataClient):
             }
         
         # Subscribe to trades for bar aggregation
-        asyncio.create_task(self._subscribe_symbol(symbol, ["trades"]))
+        self._log.info(f"Requesting subscription to trades for {symbol}")
+        # Use the loop to ensure the task runs
+        if self._loop:
+            self._loop.create_task(self._subscribe_symbol(symbol, ["trades"]))
+        else:
+            self._log.error(f"Cannot subscribe to {symbol}: no event loop available")
     
     def _unsubscribe_bars(self, command: UnsubscribeBars) -> None:
         """Unsubscribe from bar data."""
@@ -276,12 +267,19 @@ class AlpacaDataClient(LiveMarketDataClient):
         
         # Check if we still need trades for this symbol
         if symbol not in self._bar_aggregators:
-            asyncio.create_task(self._unsubscribe_symbol(symbol, ["trades"]))
+            if self._loop:
+                self._loop.create_task(self._unsubscribe_symbol(symbol, ["trades"]))
+            else:
+                self._log.warning(f"Cannot unsubscribe from {symbol}: no event loop available")
     
     def _subscribe_trade_ticks(self, command: SubscribeTradeTicks) -> None:
         """Subscribe to trade tick data."""
         symbol = command.instrument_id.symbol.value
-        asyncio.create_task(self._subscribe_symbol(symbol, ["trades"]))
+        self._log.info(f"Requesting subscription to trade ticks for {symbol}")
+        if self._loop:
+            self._loop.create_task(self._subscribe_symbol(symbol, ["trades"]))
+        else:
+            self._log.error(f"Cannot subscribe to {symbol}: no event loop available")
     
     def _unsubscribe_trade_ticks(self, command: UnsubscribeTradeTicks) -> None:
         """Unsubscribe from trade tick data."""
@@ -289,22 +287,34 @@ class AlpacaDataClient(LiveMarketDataClient):
         
         # Only unsubscribe if not needed for bars
         if symbol not in self._bar_aggregators:
-            asyncio.create_task(self._unsubscribe_symbol(symbol, ["trades"]))
+            if self._loop:
+                self._loop.create_task(self._unsubscribe_symbol(symbol, ["trades"]))
+            else:
+                self._log.warning(f"Cannot unsubscribe from {symbol}: no event loop available")
     
     def _subscribe_quote_ticks(self, command: SubscribeQuoteTicks) -> None:
         """Subscribe to quote tick data."""
         symbol = command.instrument_id.symbol.value
-        asyncio.create_task(self._subscribe_symbol(symbol, ["quotes"]))
+        self._log.info(f"Requesting subscription to quote ticks for {symbol}")
+        if self._loop:
+            self._loop.create_task(self._subscribe_symbol(symbol, ["quotes"]))
+        else:
+            self._log.error(f"Cannot subscribe to {symbol}: no event loop available")
     
     def _unsubscribe_quote_ticks(self, command: UnsubscribeQuoteTicks) -> None:
         """Unsubscribe from quote tick data."""
         symbol = command.instrument_id.symbol.value
-        asyncio.create_task(self._unsubscribe_symbol(symbol, ["quotes"]))
+        if self._loop:
+            self._loop.create_task(self._unsubscribe_symbol(symbol, ["quotes"]))
+        else:
+            self._log.warning(f"Cannot unsubscribe from {symbol}: no event loop available")
     
     async def _subscribe_symbol(self, symbol: str, channels: List[str]) -> None:
         """Subscribe to a symbol on specific channels."""
+        self._log.info(f"_subscribe_symbol called for {symbol} with channels: {channels}")
+        
         if not self._ws:
-            self._log.warning(f"Cannot subscribe to {symbol}: not connected")
+            self._log.warning(f"Cannot subscribe to {symbol}: WebSocket not connected (self._ws is None)")
             return
         
         # Build subscription message
@@ -319,9 +329,14 @@ class AlpacaDataClient(LiveMarketDataClient):
         if "bars" in channels:
             sub_msg["bars"] = [symbol]
         
-        await self._ws.send(json.dumps(sub_msg))
-        self._subscribed_symbols.add(symbol)
-        self._log.info(f"Subscribed to {symbol} on channels: {channels}")
+        msg_str = json.dumps(sub_msg)
+        self._log.info(f"Sending subscription message: {msg_str}")
+        try:
+            await self._ws.send(msg_str)
+            self._subscribed_symbols.add(symbol)
+            self._log.info(f"Successfully sent subscription for {symbol} on channels: {channels}")
+        except Exception as e:
+            self._log.error(f"Failed to send subscription for {symbol}: {e}")
     
     async def _unsubscribe_symbol(self, symbol: str, channels: List[str]) -> None:
         """Unsubscribe from a symbol on specific channels."""
